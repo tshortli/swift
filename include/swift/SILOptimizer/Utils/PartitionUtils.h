@@ -697,7 +697,8 @@ enum class PartitionOpKind : uint8_t {
   Send,
 
   /// Due to an async let or something like that a value that was sent is
-  /// no longer sent.
+  /// no longer sent. If the source is an operand (see
+  /// PartitionOp::UndoSendByOperand), only the send by that operand is undone.
   UndoSend,
 
   /// Require the region of a value to be non-sent, takes one arg.
@@ -901,6 +902,12 @@ public:
 
   static PartitionOp UndoSend(Element tgt, SILInstruction *unsendingInst) {
     return PartitionOp(PartitionOpKind::UndoSend, tgt, unsendingInst);
+  }
+
+  /// Undo only the send of \p tgt's region by \p sendingOp, unlike UndoSend,
+  /// which undoes every send of the region.
+  static PartitionOp UndoSendByOperand(Element tgt, Operand *sendingOp) {
+    return PartitionOp(PartitionOpKind::UndoSend, tgt, sendingOp);
   }
 
   static PartitionOp Merge(Element destElement, Element srcElement,
@@ -1118,6 +1125,12 @@ public:
   /// If val was marked as sent, unmark it as sent. Returns true if we found
   /// that \p val was sent. We return false otherwise.
   bool undoSend(Element val);
+
+  /// If val's region was sent by \p sendingOp, remove \p sendingOp from the
+  /// operands that sent the region. The region stays sent if other operands
+  /// also sent it.
+  void undoSendByOperand(Element val, Operand *sendingOp,
+                         SendingOperandSetFactory &ptrSetFactory);
 
   /// If \p newElt is not being tracked, create a new region for \p newElt. If
   /// \p newElt is already being tracked, remove it from its old region as well.
@@ -2344,8 +2357,11 @@ public:
       assert(p.isTrackingElement(op.getOpArg1()) &&
              "UndoSend PartitionOp's argument should already be tracked");
 
-      // Mark op.getOpArg1() as not sent.
-      p.undoSend(op.getOpArg1());
+      // An UndoSendByOperand op's source is the operand whose send it undoes.
+      if (op.hasSourceInst())
+        p.undoSend(op.getOpArg1());
+      else
+        p.undoSendByOperand(op.getOpArg1(), op.getSourceOp(), ptrSetFactory);
       return;
     }
     case PartitionOpKind::Merge: {

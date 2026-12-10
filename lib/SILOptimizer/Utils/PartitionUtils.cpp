@@ -202,6 +202,8 @@ void PartitionOp::print(llvm::raw_ostream &os, bool extraSpace) const {
   }
   case PartitionOpKind::UndoSend: {
     os << "undo_send ";
+    if (!hasSourceInst())
+      os << "[by_operand] ";
     if (extraSpace)
       os << extraSpaceLiteral;
     os << "%%" << getOpArg1();
@@ -358,6 +360,25 @@ bool Partition::undoSend(Element val) {
   auto iter1 = elementToRegionMap.find(val);
   assert(iter1 != elementToRegionMap.end());
   return regionToSendingOpMap.erase(iter1->second);
+}
+
+void Partition::undoSendByOperand(Element val, Operand *sendingOp,
+                                  SendingOperandSetFactory &ptrSetFactory) {
+  auto region = maybeGetRegion(val);
+  if (!region)
+    return;
+  auto iter = regionToSendingOpMap.find(*region);
+  if (iter == regionToSendingOpMap.end() || !iter->second->count(sendingOp))
+    return;
+
+  SmallVector<Operand *, 4> remainingOps;
+  llvm::copy_if(*iter->second, std::back_inserter(remainingOps),
+                [&](Operand *op) { return op != sendingOp; });
+  if (remainingOps.empty()) {
+    regionToSendingOpMap.erase(iter);
+    return;
+  }
+  iter->second = ptrSetFactory.get(remainingOps);
 }
 
 void Partition::trackNewElement(Element newElt, bool updateHistory) {
@@ -807,9 +828,14 @@ Region Partition::merge(Element fst, Element snd, bool updateHistory) {
   horizontalUpdate(snd, fstRegion, mergedElements);
   auto iter = regionToSendingOpMap.find(sndRegion);
   if (iter != regionToSendingOpMap.end()) {
-    auto operand = iter->second;
+    auto *sndOperands = iter->second;
     regionToSendingOpMap.erase(iter);
-    regionToSendingOpMap.insert({fstRegion, operand});
+    // If fstRegion was also sent, keep the operands that sent either region,
+    // so that undoing one of the sends leaves the region sent by the others.
+    auto [fstIter, inserted] =
+        regionToSendingOpMap.insert({fstRegion, sndOperands});
+    if (!inserted)
+      fstIter->second = fstIter->second->merge(sndOperands);
   }
 
   assert(is_canonical_correct());

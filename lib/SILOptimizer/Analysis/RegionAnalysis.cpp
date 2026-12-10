@@ -1981,29 +1981,35 @@ struct PartitionOpBuilder {
         srcOperand));
   }
 
-  void addSend(TrackableValue value, Operand *op,
-               PartitionOp::Options options = {}) {
+  /// Returns the element of the sent value \p value, or std::nullopt if it's
+  /// Sendable.
+  std::optional<Element> lookupSentValueID(TrackableValue value) {
     if (value.isSendable())
-      return;
+      return std::nullopt;
 
     auto representative = value.getRepresentative().getValue();
     assert(valueHasID(representative) &&
            "sent value should already have been encountered");
+    return lookupValueID(representative);
+  }
 
-    currentInstPartitionOps->emplace_back(
-        PartitionOp::Send(lookupValueID(representative), op, options));
+  void addSend(TrackableValue value, Operand *op,
+               PartitionOp::Options options = {}) {
+    if (auto element = lookupSentValueID(value))
+      currentInstPartitionOps->emplace_back(
+          PartitionOp::Send(*element, op, options));
   }
 
   void addUndoSend(TrackableValue value, SILInstruction *unsendingInst) {
-    if (value.isSendable())
-      return;
+    if (auto element = lookupSentValueID(value))
+      currentInstPartitionOps->emplace_back(
+          PartitionOp::UndoSend(*element, unsendingInst));
+  }
 
-    auto representative = value.getRepresentative().getValue();
-    assert(valueHasID(representative) &&
-           "sent value should already have been encountered");
-
-    currentInstPartitionOps->emplace_back(
-        PartitionOp::UndoSend(lookupValueID(representative), unsendingInst));
+  void addUndoSendByOperand(TrackableValue value, Operand *sendingOp) {
+    if (auto element = lookupSentValueID(value))
+      currentInstPartitionOps->emplace_back(
+          PartitionOp::UndoSendByOperand(*element, sendingOp));
   }
 
   void addMerge(TrackableValue destValue, Operand *srcOperand,
@@ -2545,7 +2551,10 @@ class PartitionOpTranslator {
       auto trackedValue = tryToTrackValue(op.get());
       if (!trackedValue || trackedValue->value.isSendable())
         continue;
-      builder.addUndoSend(trackedValue->value, argument->getUser());
+      // Only undo the send by the closure. If the capture's region was also
+      // sent by something else, such as a `sending` argument of the call, it
+      // stays sent.
+      builder.addUndoSendByOperand(trackedValue->value, &op);
       unsentCaptures.push_back(&op);
     }
     if (unsentCaptures.empty())
